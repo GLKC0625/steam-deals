@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steam 遊戲價格查詢</title>
+<style>
+:root{--bg:#f3f5f8;--card:#fff;--text:#17202b;--sub:#5f6b7a;--line:#dde3ea;--accent:#1565c0;--badge:#4c6b22;--badgeText:#d5f26b}
+@media (prefers-color-scheme:dark){:root{--bg:#101822;--card:#1b2633;--text:#e8eef5;--sub:#9aa9bb;--line:#2d3b4c;--accent:#66c0f4}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Noto Sans TC","Microsoft JhengHei",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:16px}
+h1{font-size:1.4rem;margin:4px 0}
+.src{color:var(--sub);font-size:.85rem;margin:0 0 12px}
+a{color:var(--accent)}
+.filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+@media(min-width:800px){.filters{grid-template-columns:repeat(3,1fr) 1.5fr}}
+label{font-size:.8rem;color:var(--sub);display:block}
+select,input{width:100%;margin-top:2px;padding:10px;font-size:16px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--text)}
+#count{font-size:.9rem;color:var(--sub);margin:8px 0}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+.game{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;text-decoration:none;color:inherit;display:block}
+.game img{width:100%;aspect-ratio:460/215;object-fit:cover;display:block;background:var(--line)}
+.info{padding:10px 12px}
+.name{font-weight:600;margin:0 0 6px}
+.price{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pct{background:var(--badge);color:var(--badgeText);font-weight:700;border-radius:6px;padding:2px 8px}
+.old{text-decoration:line-through;color:var(--sub);font-size:.9rem}
+.now{font-size:1.2rem;font-weight:700}
+.meta{font-size:.85rem;color:var(--sub);margin-top:6px}
+button{display:block;margin:16px auto;padding:10px 24px;font-size:1rem;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);cursor:pointer}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>🎮 Steam 遊戲價格查詢</h1>
+<p class="src">資料來源：<a href="https://store.steampowered.com/" target="_blank" rel="noopener">Steam 商店</a>官方 Web API（IStoreQueryService）｜台灣區・新台幣｜資料更新時間：<span id="updated">讀取中…</span>｜實際價格以 Steam 商店頁面為準</p>
+<div class="filters">
+  <label>折扣
+    <select id="disc">
+      <option value="">全部折扣</option>
+      <option value="90-100">90% 以上</option>
+      <option value="75-89">75% – 89%</option>
+      <option value="50-74">50% – 74%</option>
+      <option value="25-49">25% – 49%</option>
+      <option value="1-24">1% – 24%</option>
+    </select>
+  </label>
+  <label>金額（折扣後）
+    <select id="price">
+      <option value="">全部金額</option>
+      <option value="0-100">NT$100 以下</option>
+      <option value="101-300">NT$101 – 300</option>
+      <option value="301-600">NT$301 – 600</option>
+      <option value="601-1000">NT$601 – 1,000</option>
+      <option value="1001-">NT$1,001 以上</option>
+    </select>
+  </label>
+  <label>排序
+    <select id="sort">
+      <option value="hot">評論數多到少（熱門）</option>
+      <option value="disc">折扣高到低</option>
+      <option value="low">價格低到高</option>
+      <option value="high">價格高到低</option>
+      <option value="end">最快結束</option>
+    </select>
+  </label>
+  <label>遊戲名稱
+    <input id="q" type="search" placeholder="輸入關鍵字（可留空）">
+  </label>
+</div>
+<div id="count" role="status"></div>
+<div id="list"></div>
+<button id="more" hidden>顯示更多</button>
+</main>
+<script>
+"use strict";
+// 欄位順序需與 fetch_deals.py 一致
+const ID=0,NAME=1,PCT=2,FINAL=3,ORIG=4,END=5,IMG=6,REVIEWS=7,POSITIVE=8;
+const CDN="https://shared.akamai.steamstatic.com/store_item_assets/";
+const STEP=60;
+const $=id=>document.getElementById(id);
+let all=[],shown=[],limit=STEP;
+
+const money=n=>"NT$"+n.toLocaleString("zh-TW",{maximumFractionDigits:2});
+const time=s=>new Date(s*1000).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false});
+
+function inRange(v,range){
+  if(!range) return true;
+  const [lo,hi]=range.split("-");
+  // 金額可能有小數，上限以「下一個整數之前」計算
+  return v>(Number(lo)-1) && (!hi || v<=Number(hi));
+}
+function apply(){
+  const d=$("disc").value,p=$("price").value,q=$("q").value.trim().toLowerCase(),now=Date.now()/1000;
+  shown=all.filter(g=>(!g[END]||g[END]>now)&&inRange(g[PCT],d)&&inRange(g[FINAL],p)&&(!q||g[NAME].toLowerCase().includes(q)));
+  const by={
+    hot:(a,b)=>b[REVIEWS]-a[REVIEWS],
+    disc:(a,b)=>b[PCT]-a[PCT]||b[REVIEWS]-a[REVIEWS],
+    low:(a,b)=>a[FINAL]-b[FINAL]||b[REVIEWS]-a[REVIEWS],
+    high:(a,b)=>b[FINAL]-a[FINAL]||b[REVIEWS]-a[REVIEWS],
+    end:(a,b)=>(a[END]||Infinity)-(b[END]||Infinity)||b[REVIEWS]-a[REVIEWS]
+  };
+  shown.sort(by[$("sort").value]);
+  limit=STEP;
+  render();
+}
+function el(tag,cls,text){
+  const e=document.createElement(tag);
+  if(cls) e.className=cls;
+  if(text!==undefined) e.textContent=text;
+  return e;
+}
+function left(end){
+  const s=end-Date.now()/1000;
+  return s>=86400?`剩 ${Math.floor(s/86400)} 天`:s>=3600?`剩 ${Math.floor(s/3600)} 小時`:"不到 1 小時";
+}
+function card(g){
+  const a=el("a","game");
+  a.href=`https://store.steampowered.com/app/${Number(g[ID])}/`;
+  a.target="_blank";a.rel="noopener";
+  if(g[IMG]){const i=el("img");i.loading="lazy";i.alt="";i.src=CDN+g[IMG];a.append(i);}
+  const info=el("div","info"),price=el("div","price");
+  price.append(el("span","pct",`-${g[PCT]}%`),el("span","old",money(g[ORIG])),el("span","now",money(g[FINAL])));
+  info.append(el("p","name",g[NAME]),price,
+    el("div","meta",g[END]?`優惠到 ${time(g[END])}（${left(g[END])}）`:"優惠結束時間：Steam 未提供"));
+  if(g[REVIEWS]) info.append(el("div","meta",`好評 ${g[POSITIVE]}%・${g[REVIEWS].toLocaleString()} 則評論`));
+  a.append(info);
+  return a;
+}
+function render(){
+  $("count").textContent=shown.length?`找到 ${shown.length.toLocaleString()} 款特價遊戲`:"沒有符合條件的遊戲，請換一個折扣或金額";
+  $("list").replaceChildren(...shown.slice(0,limit).map(card));
+  $("more").hidden=shown.length<=limit;
+}
+$("more").onclick=()=>{limit+=STEP;render();};
+["disc","price","sort"].forEach(id=>$(id).onchange=apply);
+let timer;$("q").oninput=()=>{clearTimeout(timer);timer=setTimeout(apply,250);};
+
+$("count").textContent="資料讀取中…";
+fetch("data/deals.json",{cache:"no-cache"})
+  .then(r=>{if(!r.ok) throw new Error(r.status);return r.json();})
+  .then(data=>{all=data.games;$("updated").textContent=time(data.updated)+"（台灣時間）";apply();})
+  .catch(()=>{$("updated").textContent="無法取得";$("count").textContent="讀取資料失敗，請稍後重新整理頁面。";});
+</script>
+</body>
+</html>
